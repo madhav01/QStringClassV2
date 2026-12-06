@@ -19,5 +19,6 @@ ApplicationWindow {
         anchors.centerIn: parent
         text: backend.text
         font.pixelSize: 22
+        font.bold: true
     }
 }
