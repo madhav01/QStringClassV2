@@ -29,7 +29,7 @@ public:
     void setLines(QStringList lines);
 
 private:
-    QString m_lines;
+    QStringList m_lines;
 };
 
 struct DocumentSnapshot
@@ -46,13 +46,12 @@ class Backend : public QObject
     Q_OBJECT
     QML_ELEMENT
 
-    Q_PROPERTY(QString smallText READ smallText WRITE setSmallText NOTIFY smallTextChanged FINAL)
-    Q_PROPERTY(bool isLargeMode READ isLargeMode WRITE setIsLargeMode NOTIFY isLargeModeChanged FINAL)
+    Q_PROPERTY(QString smallText READ smallText WRITE setSmallText NOTIFY documentChanged FINAL)
+    Q_PROPERTY(bool isLargeMode READ isLargeMode NOTIFY documentChanged FINAL)
     Q_PROPERTY(QAbstractListModel *viewportModel READ viewportModel CONSTANT FINAL)
     Q_PROPERTY(double scrollFraction READ scrollFraction WRITE setScrollFraction NOTIFY
                    viewportChanged FINAL)
-    Q_PROPERTY(doule viewportFraction READ viewportFraction WRITE setViewportFraction NOTIFY
-                   viewportChanged FINAL)
+    Q_PROPERTY(double viewportFraction READ viewportFraction NOTIFY viewportChanged FINAL)
     Q_PROPERTY(int visibleLines READ visibleLines WRITE setVisibleLines NOTIFY viewportChanged FINAL)
 
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged FINAL)
@@ -62,7 +61,7 @@ class Backend : public QObject
 
     Q_PROPERTY(bool busy READ busy NOTIFY jobStateChanged FINAL)
     Q_PROPERTY(double progress READ progress NOTIFY jobStateChanged FINAL)
-    Q_PROPERTY(QString statusText READ statusText NOTIFY statusTextChanged FINAL)
+    Q_PROPERTY(QString statusText READ statusText NOTIFY statusChanged FINAL)
 
 public:
     static constexpr qint64 SmallThresholdBytes = 32 * 1024;
@@ -102,7 +101,7 @@ public:
     Q_INVOKABLE void reset();
     Q_INVOKABLE void clear();
     Q_INVOKABLE void openFile(const QUrl &fileUrl);
-    Q_INVOKABLE void handlePasteIfLarge();
+    Q_INVOKABLE bool handlePasteIfLarge();
     Q_INVOKABLE void pasteFromClipboard();
     Q_INVOKABLE void scrollLines(int deltaLines);
     Q_INVOKABLE void cancelOperation();
@@ -117,7 +116,7 @@ signals:
 private:
     enum class CaseMode { Upper, Lower };
 
-    void stateCaseTransform(CaseMode mode);
+    void startCaseTransform(CaseMode mode);
     void applyNewSnapshot(std::shared_ptr<const DocumentSnapshot> next,
                           bool updateBaseline,
                           const QString &opSummary);
@@ -127,7 +126,7 @@ private:
 
     static std::shared_ptr<const DocumentSnapshot> makeSmallSnapshot(QString text);
     static std::shared_ptr<const DocumentSnapshot> writeTempSnapshotFromString(const QString &text);
-    static QString cacheTemplate();
+    static QString cacheTemplatePath();
     static qint64 alignUtf8Start(QFile &file, qint64 pos, qint64 fileSize);
     static qint64 findLineStartBackward(QFile &file, qint64 pos);
 
@@ -138,11 +137,11 @@ private:
     std::vector<std::shared_ptr<const DocumentSnapshot>> m_redoStack;
 
     qint64 m_viewportOffset = 0;
-    qint64 m_viewportBySpan = 0;
+    qint64 m_viewportByteSpan = 0;
     int m_visibleLines = 30;
 
     bool m_lastWasTyping = false;
-    QElapsedTimer m_lastTypingTime;
+    QElapsedTimer m_lastTypingTimer;
 
     bool m_busy = false;
     double m_progress = 0.0;
