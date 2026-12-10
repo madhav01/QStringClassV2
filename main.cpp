@@ -4,6 +4,8 @@
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("QStringClass"));
+    app.setOrganizationName(QStringLiteral("QStringPractice"));
 
     QQmlApplicationEngine engine;
     QObject::connect(
