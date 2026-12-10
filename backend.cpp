@@ -379,6 +379,7 @@ void Backend::openFile(const QUrl &fileUrl)
             return;
         auto snap = makeSmallSnapshot(QString::fromUtf8(f.readAll()));
         applyNewSnapshot(std::move(snap), true, QStringLiteral("Loaded %1").arg(info.fileName()));
+        return;
     }
     auto snap = std::make_shared<DocumentSnapshot>();
     snap->isLarge = true;
@@ -422,7 +423,7 @@ void Backend::pasteFromClipboard()
     if (clip.isEmpty())
         return;
 
-    if (!m_current->isLarge) {
+    if (m_current->isLarge) {
         m_lastWasTyping = false;
         applyNewSnapshot(makeSmallSnapshot(clip), false, QStringLiteral("Pasted text"));
     } else {
@@ -779,7 +780,7 @@ std::shared_ptr<const DocumentSnapshot> Backend::writeTempSnapshotFromString(con
     qint64 totalUtf8 = 0;
     qsizetype pos = 0;
     while (pos < text.size()) {
-        qsizetype end = std::min(pos * kBlockChars, text.size());
+        qsizetype end = std::min(pos + kBlockChars, text.size());
         if (end < text.size() && text.at(end - 1).isHighSurrogate())
             --end;
         const QByteArray chunk = QStringView(text).slice(pos, end - pos).toUtf8();
