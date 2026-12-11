@@ -34,6 +34,11 @@ inline bool isPureAscii(const char *data, qsizetype len)
         std::memcpy(&word, data + i, sizeof(word));
         if (word & 0x8080808080808080ULL)
             return false;
+        i += 8;
+    }
+    while (i < len) {
+        if (static_cast<unsigned char>(data[i]) >= 0x80u)
+            return false;
         ++i;
     }
     return true;
@@ -95,7 +100,7 @@ QString formatByteCount(qint64 bytes)
     if (bytes < 1024LL * 1024)
         return QStringLiteral("%1 KiB").arg(bytes / 1024.0, 0, 'f', 1);
     if (bytes < 1024LL * 1024 * 1024)
-        return QStringLiteral("%1 GiB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
+        return QStringLiteral("%1 MiB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
     return QStringLiteral("%1 GiB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 QStringList sliceVisualLines(const QByteArray &utf8, int maxRows, int maxCols, qint64 &consumedBytes)
@@ -350,8 +355,15 @@ void Backend::reset()
     if (!canReset())
         return;
     m_lastWasTyping = false;
-    auto emptySnap = makeSmallSnapshot(QString());
-    applyNewSnapshot(std::move(emptySnap), true, QStringLiteral("Cleared"));
+    pushUndo(m_current);
+    m_redoStack.clear();
+    m_current = m_baseline;
+    m_viewportOffset = 0;
+
+    emit documentChanged();
+    emit stateChanged();
+    refreshViewport();
+    updateStatus(QStringLiteral("Reset to baseline"));
 }
 void Backend::clear()
 {
@@ -385,7 +397,9 @@ void Backend::openFile(const QUrl &fileUrl)
     snap->isLarge = true;
     snap->filePath = localPath;
     snap->byteSize = size;
-    applyNewSnapshot(std::move(snap), true, QStringLiteral("Open %1 (zero-copy)"));
+    applyNewSnapshot(std::move(snap),
+                     true,
+                     QStringLiteral("Open %1 (zero-copy)").arg(info.fileName()));
 }
 bool Backend::handlePasteIfLarge()
 {
@@ -487,7 +501,7 @@ void Backend::scrollLines(int deltaLines)
         if (i < n)
             lineStarts.push_back(i);
     }
-    const int idx = std::max(0, static_cast<int>(lineStarts.size() - stepsBack));
+    const int idx = std::max(0, static_cast<int>(lineStarts.size()) - stepsBack);
     const qint64 next = readFrom + lineStarts[static_cast<size_t>(idx)];
     if (next != m_viewportOffset) {
         m_viewportOffset = next;
@@ -602,10 +616,10 @@ void Backend::startCaseTransform(CaseMode mode)
             const auto [s, e] = chunk[nextToSubmit];
             inFlight[nextToSubmit % maxInFlight]
                 = std::async(std::launch::async, transformChunk, srcPath, s, e, toUpper);
-            ++nextToWrite;
+            ++nextToSubmit;
         }
         bool writeOk = true;
-        while (nextToSubmit < chunk.size() && !cancel->load(std::memory_order_relaxed)) {
+        while (nextToWrite < chunk.size() && !cancel->load(std::memory_order_relaxed)) {
             const size_t slot = nextToWrite % maxInFlight;
             ChunkResult chunkRes = inFlight[slot].get();
             const qint64 chunkInBytes = chunk[nextToWrite].second - chunk[nextToWrite].first;
@@ -619,7 +633,7 @@ void Backend::startCaseTransform(CaseMode mode)
             }
             if (chunkRes.changed)
                 anyChanged = true;
-            if (chunkRes.output.isEmpty()) {
+            if (!chunkRes.output.isEmpty()) {
                 if (outTemp->write(chunkRes.output) != chunkRes.output.size()) {
                     writeOk = false;
                     cancel->store(true, std::memory_order_relaxed);
@@ -667,9 +681,8 @@ void Backend::startCaseTransform(CaseMode mode)
                 }
                 if (cancelled) {
                     emit self->stateChanged();
-                    self->updateStatus(QStringLiteral("%1: unchanged (%2 ms)")
-                                           .arg(opName)
-                                           .arg(elapsedMs, 0, 'f', 1));
+                    self->updateStatus(opName + QStringLiteral(": cancelled"));
+
                     emit self->jobStateChanged();
                     return;
                 }
@@ -759,7 +772,7 @@ void Backend::updateStatus(const QString &lastOp)
                                                : QStringLiteral("Interactive");
     const QString sizeStr = formatByteCount(m_current->byteSize);
     m_statusText = lastOp.isEmpty() ? QStringLiteral("%1 | %2").arg(sizeStr, modeStr)
-                                    : QStringLiteral("%1 | %2 |%3").arg(sizeStr, modeStr, lastOp);
+                                    : QStringLiteral("%1 | %2 | %3").arg(sizeStr, modeStr, lastOp);
     emit statusChanged();
 }
 std::shared_ptr<const DocumentSnapshot> Backend::makeSmallSnapshot(QString text)
@@ -803,7 +816,7 @@ QString Backend::cacheTemplatePath()
 {
     QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if (dir.isEmpty())
-        dir = QDir::homePath() + QStringLiteral("/.cache/QStrinClass");
+        dir = QDir::homePath() + QStringLiteral("/.cache/QStringClass");
     QDir().mkpath(dir);
     return dir + QStringLiteral("/qstring_XXXXXX.txt");
 }
