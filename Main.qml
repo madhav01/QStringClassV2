@@ -25,6 +25,25 @@ ApplicationWindow {
         }
     }
 
+    Timer{
+        id: busyDelayTimer
+        interval: 250
+        onTriggered: progressOverlay.showProgress = backend.busy
+    }
+
+    Connections{
+        target: backend
+        function onJobStateChanged(){
+            if(backend.busy){
+                if(!progressOverlay.showProgress && !busyDelayTimer.running)
+                    busyDelayTimer.start()
+            }else{
+                busyDelayTimer.stop()
+                progressOverlay.showProgress=false
+            }
+        }
+    }
+
     FileDialog{
         id: fileDialog
         title: qsTr("Open Text File")
@@ -47,7 +66,8 @@ ApplicationWindow {
         anchors.margins: 12
         spacing: 8
 
-        RowLayout{
+        Flow{
+            id: topFlow
             Layout.fillWidth: true
             spacing: 8
 
@@ -66,13 +86,14 @@ ApplicationWindow {
                 enabled: backend.canClear
                 onClicked: backend.clear()
             }
-            Item{Layout.fillWidth: true}
-            Label{
-                text: backend.statusText
-                color: "#555"
-                elide: Text.ElideLeft
-                Layout.maximumWidth: 360
-            }
+        }
+
+        Label{
+            text: backend.statusText
+            color: "#555"
+            font.pixelSize: 12
+            elide: Text.ElideMiddle
+            Layout.fillWidth: true
         }
 
         Rectangle{
@@ -113,6 +134,40 @@ ApplicationWindow {
                 }
 
             }
+
+            Rectangle{
+                id: progressOverlay
+                property bool showProgress: false
+                visible: showProgress
+                z: 2
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 10
+                height: overLayRow.implicitHeight+ 12
+                radius: 8
+                color: "#F5F5F5"
+                border.color: "#CCC"
+
+                RowLayout{
+                    id: overLayRow
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    spacing: 8
+
+                    ProgressBar{
+                        Layout.fillWidth: true
+                        from: 0.0
+                        to: 1.0
+                        value: backend.progress
+                    }
+                    Button{
+                        text: qsTr("Cancel")
+                        onClicked: backend.cancelOperation()
+                    }
+                }
+            }
+
             RowLayout{
                 anchors.fill: parent
                 anchors.margins: 6
@@ -128,7 +183,31 @@ ApplicationWindow {
                     model: backend.viewportModel
 
                     readonly property int lineStepPx: 20
-                    onHeightChanged: backend.visibleLines=Math.max(5,Math.floor(height/lineStepPx))
+                    property real scrollRemainderPx: 0
+
+                    function scrollByPixels(deltaPx: real){
+                        scrollRemainderPx += deltaPx
+                        const lines = Math.trunc(scrollRemainderPx / lineStepPx)
+                        if(lines !== 0){
+                            backend.scrollLines(lines)
+                            scrollRemainderPx -= lines * lineStepPx
+                        }
+                    }
+                    TextMetrics {
+                        id: charMetrics
+                        font.family: "monospace"
+                        font.pixelSize: 13
+                        text: "M"
+                        onMetricsChanged: virtualView.updateMaxCols()
+                    }
+
+                    function updateMaxCols() {
+                        if (width > 0 && charMetrics.advanceWidth > 0)
+                            backend.maxVisualCols = Math.max(20, Math.floor((width - 8) / charMetrics.advanceWidth))
+                    }
+
+                    onWidthChanged: updateMaxCols()
+                    onHeightChanged: backend.visibleLines = Math.max(5, Math.floor(height / lineStepPx))
 
                     delegate: Text{
                         required property string lineText
@@ -147,15 +226,54 @@ ApplicationWindow {
                                      backend.scrollLines(lines)
                                  }
                     }
+                    DragHandler{
+                        id: touchScroll
+                        target: null
+                        xAxis.enabled: false
+                        property real lastY: 0
+                        property real trackedVelY: 0
+                        property double lastMs: 0
+                        onActiveChanged: if(active){
+                                             lastY=0
+                                             trackedVelY=0
+                                             lastMs=Date.now()
+                                             momentum.velY=0
+                                         }else if(Date.now()-lastMs < 100 && Math.abs(trackedVelY)>60){
+                                             momentum.velY = Math.max(-8000, Math.min(8000, trackedVelY * 1.35))
+                                         }
+
+                        onTranslationChanged: {
+                            const dy=translation.y-lastY
+                            lastY = translation.y
+                            virtualView.scrollByPixels(-dy)
+
+                            const now = Date.now()
+                            const dtMs = Math.max(4,now - lastMs)
+                            const instVel = (dy * 1000.0) / dtMs
+                            trackedVelY = dtMs > 80 ? instVel : (trackedVelY * 0.4 + instVel * 0.6)
+                            lastMs = now
+                        }
+                    }
+                    FrameAnimation{
+                        id: momentum
+                        property real velY: 0
+                        running: !touchScroll.active && Math.abs(velY) > 25
+                        onTriggered: {
+                            virtualView.scrollByPixels(-velY*frameTime)
+                            velY *= Math.pow(0.08,frameTime)
+                        }
+                    }
                 }
                 ScrollBar{
                     id: virtualScrollBar
                     Layout.fillHeight: true
+                    Layout.preferredWidth: 20
                     orientation: Qt.Vertical
                     policy: ScrollBar.AlwaysOn
                     size: backend.viewportFraction
                     onPositionChanged: {
                         if(pressed){
+                            momentum.velY=0
                             const denom = Math.max(0.0001,1.0-size)
                             backend.scrollFraction=position/denom
                         }
@@ -172,23 +290,8 @@ ApplicationWindow {
             }
 
         }
-        RowLayout{
-            Layout.fillWidth: true
-            visible: backend.busy
-            spacing: 8
 
-            ProgressBar{
-                Layout.fillWidth: true
-                from: 0.0
-                to: 1.0
-                value: backend.progress
-            }
-            Button{
-                text: qsTr("Cancel")
-                onClicked: backend.cancelOperation()
-            }
-        }
-        RowLayout{
+        Flow{
             Layout.fillWidth: true
             spacing: 8
 
@@ -202,7 +305,6 @@ ApplicationWindow {
                 enabled: !backend.busy && backend.canClear
                 onClicked: backend.toLower()
             }
-            Item{Layout.fillWidth: true}
             Button{
                 text: qsTr("Undo")
                 enabled: backend.canUndo

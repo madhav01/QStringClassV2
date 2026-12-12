@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <memory>
+#include <thread>
 #include <vector>
 
 class ViewportModel final : public QAbstractListModel
@@ -53,7 +54,8 @@ class Backend : public QObject
                    viewportChanged FINAL)
     Q_PROPERTY(double viewportFraction READ viewportFraction NOTIFY viewportChanged FINAL)
     Q_PROPERTY(int visibleLines READ visibleLines WRITE setVisibleLines NOTIFY viewportChanged FINAL)
-
+    Q_PROPERTY(
+        int maxVisualCols READ maxVisualCols WRITE setMaxVisualCols NOTIFY viewportChanged FINAL)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY stateChanged FINAL)
     Q_PROPERTY(bool canReset READ canReset NOTIFY stateChanged FINAL)
@@ -65,7 +67,6 @@ class Backend : public QObject
 
 public:
     static constexpr qint64 SmallThresholdBytes = 32 * 1024;
-    static constexpr int MaxVisualCols = 140;
     static constexpr int MaxSmallHistory = 50;
     static constexpr int MaxLargeHistory = 5;
 
@@ -84,6 +85,8 @@ public:
 
     int visibleLines() const;
     void setVisibleLines(int lines);
+    int maxVisualCols() const;
+    void setMaxVisualCols(int cols);
 
     bool canUndo() const;
     bool canRedo() const;
@@ -139,9 +142,11 @@ private:
     qint64 m_viewportOffset = 0;
     qint64 m_viewportByteSpan = 0;
     int m_visibleLines = 30;
+    int m_maxVisualCols = 80;
 
     bool m_lastWasTyping = false;
     QElapsedTimer m_lastTypingTimer;
+    std::thread m_workerThread;
 
     bool m_busy = false;
     double m_progress = 0.0;

@@ -19,7 +19,7 @@
 namespace {
 constexpr qint64 kChunkBytes = 4 * 1024 * 1024;
 constexpr qint64 kViewportReadBytes = 16 * 1024;
-constexpr qint64 kLineScanBackBytes = 4 * 1024;
+constexpr qint64 kLineScanBackBytes = 16 * 1024;
 
 inline bool isUtf8Continuation(unsigned char c)
 {
@@ -166,6 +166,11 @@ QHash<int, QByteArray> ViewportModel::roleNames() const
 }
 void ViewportModel::setLines(QStringList lines)
 {
+    if (lines.size() == m_lines.size() && !m_lines.isEmpty()) {
+        m_lines = std::move(lines);
+        emit dataChanged(index(0), index(static_cast<int>(m_lines.size()) - 1), {Qt::DisplayRole});
+        return;
+    }
     beginResetModel();
     m_lines = std::move(lines);
     endResetModel();
@@ -180,6 +185,8 @@ Backend::Backend(QObject *parent)
 Backend::~Backend()
 {
     cancelOperation();
+    if (m_workerThread.joinable())
+        m_workerThread.join();
 }
 QString Backend::smallText() const
 {
@@ -283,6 +290,22 @@ void Backend::setVisibleLines(int lines)
     if (m_current->isLarge)
         refreshViewport();
 }
+
+int Backend::maxVisualCols() const
+{
+    return m_maxVisualCols;
+}
+
+void Backend::setMaxVisualCols(int cols)
+{
+    const int clamped = std::clamp(cols, 20, 500);
+    if (clamped == m_maxVisualCols)
+        return;
+    m_maxVisualCols = clamped;
+    if (m_current->isLarge)
+        refreshViewport();
+}
+
 bool Backend::canUndo() const
 {
     return !m_busy && !m_undoStack.empty();
@@ -410,7 +433,7 @@ bool Backend::handlePasteIfLarge()
         return false;
 
     const QString clip = cb->text();
-    if (clip.size() <= SmallThresholdBytes / 3 && clip.toUtf8().size() <= SmallThresholdBytes)
+    if (clip.size() <= SmallThresholdBytes / 3 || clip.toUtf8().size() <= SmallThresholdBytes)
         return false;
 
     auto snap = writeTempSnapshotFromString(clip);
@@ -459,7 +482,7 @@ void Backend::scrollLines(int deltaLines)
 
         const QByteArray buf = f.read(kViewportReadBytes);
         qint64 consume = 0;
-        sliceVisualLines(buf, deltaLines, MaxVisualCols, consume);
+        sliceVisualLines(buf, deltaLines, m_maxVisualCols, consume);
         const qint64 next = std::min(m_viewportOffset + consume,
                                      std::max<qint64>(0, m_current->byteSize - 1));
         if (next != m_viewportOffset) {
@@ -492,7 +515,7 @@ void Backend::scrollLines(int deltaLines)
                 break;
             }
             if (!isUtf8Continuation(b)) {
-                if (cols >= MaxVisualCols)
+                if (cols >= m_maxVisualCols)
                     break;
                 ++cols;
             }
@@ -547,8 +570,10 @@ void Backend::startCaseTransform(CaseMode mode)
     const auto cancel = m_cancelFlag;
     const QString outTemplate = cacheTemplatePath();
     const QPointer<Backend> self(this);
+    if (m_workerThread.joinable())
+        m_workerThread.join();
 
-    std::thread([self, sourceSnap, toUpper, opName, cancel, outTemplate]() {
+    m_workerThread = std::thread([self, sourceSnap, toUpper, opName, cancel, outTemplate]() {
         QElapsedTimer wallTimer;
         wallTimer.start();
 
@@ -651,11 +676,15 @@ void Backend::startCaseTransform(CaseMode mode)
                 const double frac = std::min(0.99,
                                              static_cast<double>(byteDone)
                                                  / static_cast<double>(totalBytes));
-                QMetaObject::invokeMethod(self,[self,frac](){
-                    if(!self)return;
-                    self->m_progress=frac;
-                    emit self->jobStateChanged();
-                },Qt::QueuedConnection);
+                QMetaObject::invokeMethod(
+                    self,
+                    [self, frac]() {
+                        if (!self)
+                            return;
+                        self->m_progress = frac;
+                        emit self->jobStateChanged();
+                    },
+                    Qt::QueuedConnection);
             }
         }
         const bool cancelled = cancel->load(std::memory_order_relaxed);
@@ -708,7 +737,7 @@ void Backend::startCaseTransform(CaseMode mode)
                 emit self->jobStateChanged();
             },
             Qt::QueuedConnection);
-    }).detach();
+    });
 }
 void Backend::applyNewSnapshot(std::shared_ptr<const DocumentSnapshot> next,
                                bool updateBaseline,
@@ -761,7 +790,7 @@ void Backend::refreshViewport()
 
     const QByteArray window = f.read(kViewportReadBytes);
     qint64 consumed = 0;
-    QStringList lines = sliceVisualLines(window, m_visibleLines, MaxVisualCols, consumed);
+    QStringList lines = sliceVisualLines(window, m_visibleLines, m_maxVisualCols, consumed);
     m_viewportByteSpan = std::max<qint64>(1, consumed);
     m_viewportModel.setLines(std::move(lines));
     emit viewportChanged();
